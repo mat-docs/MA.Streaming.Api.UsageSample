@@ -24,7 +24,7 @@ What else you need depends on which client your app uses:
 | Local (`MA.Streaming.Proto.Client.Local`) | Yes | No. The Stream API runs inside your app. |
 | Remote (`MA.Streaming.Proto.Client.Remote`) | Yes | Yes. The app connects to it over gRPC. |
 
-The sample applications use the Local client, so for them you only need Kafka: start just the `kafka` service (and optionally `kafka-ui`) and skip the rest. The `key-generator` service is optional with either client.
+The sample applications use the Local client, so for them you only need Kafka: start just the `kafka` service (and optionally `kafka-ui`) and skip the rest. The `key-generator` service is optional for the C# samples. The Python samples are different: they connect to the `stream-api-server` container on port 13579, and the Python writer also requests its configuration ID from the `key-generator` on port 15379, so they need all of the services.
 
 #### 1. Create Docker Compose Configuration
 
@@ -122,26 +122,60 @@ networks:
 **configs/AppConfig.json:**
 ```json
 {
-  "StreamCreationStrategy": 1,
-  "BrokerUrl": "kafka:9092",
-  "PartitionMappings": [
-    {
-      "Stream": "Stream1",
-      "Partition": 1
+  "StreamApiConfig": {
+    "StreamCreationStrategy": 1,
+    "BrokerUrl": "kafka:9092",
+    "PartitionMappings": [
+      {
+        "Stream": "Stream1",
+        "Partition": 1
+      },
+      {
+        "Stream": "Stream2",
+        "Partition": 2
+      }
+    ],
+    "IntegrateSessionManagement": true,
+    "IntegrateDataFormatManagement": true,
+    "UseRemoteKeyGenerator": false,
+    "RemoteKeyGeneratorServiceAddress": "",
+    "BatchingResponses": false,
+    "StreamApiPort": 13579,
+    "Domain": "",
+    "InitialisationTimeoutSeconds": 5,
+    "TerminationTimeoutSeconds": 5,
+    "EnableGrpcReflection": false
+  },
+  "GrpcConfig": {
+    "MaxReceiveMessageSize": 4194304,
+    "MaxSendMessageSize": 4194304
+  },
+  "Serilog": {
+    "Using": [ "Serilog.Sinks.Console", "Serilog.Sinks.File" ],
+    "MinimumLevel": {
+      "Default": "Information",
+      "Override": {
+        "Microsoft": "Warning",
+        "Microsoft.AspNetCore": "Warning",
+        "System": "Warning",
+        "MA.Streaming": "Information",
+        "MA.DataPlatforms": "Information"
+      }
     },
-    {
-      "Stream": "Stream2", 
-      "Partition": 2
-    }
-  ],
-  "StreamApiPort": 13579,
-  "EnableLogging": true,
-  "EnableMetrics": true,
-  "UseRemoteKeyGenerator": true,
-  "RemoteKeyGeneratorServiceAddress": "key-generator:15379",
-  "BatchingResponses": true
+    "WriteTo": [
+      {
+        "Name": "Console",
+        "Args": {
+          "outputTemplate": "[{Timestamp:HH:mm:ss} {Level:u3}] {SourceContext}: {Message:lj}{NewLine}{Exception}"
+        }
+      }
+    ],
+    "Enrich": [ "FromLogContext", "WithThreadId" ]
+  }
 }
 ```
+
+The server settings go under `StreamApiConfig`, with gRPC message limits under `GrpcConfig` and logging under `Serilog`. This configuration has the server generate its own keys (`UseRemoteKeyGenerator` is `false`), so it does not depend on the key generator service.
 
 Optionally, create `key-configs` directory for key generator configuration (can be empty for default settings).
 
@@ -163,7 +197,7 @@ The full set of services is:
 - **Kafka Broker** (port 9094 for external connections)
 - **Kafka UI** (port 8080 for monitoring)
 - **Stream API Server** (port 13579). Only needed for the Remote client.
-- **Key Generator Service** (port 15379). Optional.
+- **Key Generator Service** (port 15379). Optional for the C# samples; the Python writer sample needs it.
 
 #### 4. Verify Services
 

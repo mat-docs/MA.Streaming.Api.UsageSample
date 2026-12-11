@@ -60,6 +60,9 @@ class StreamReaderSql:
         self.packet_queue_limit = 200_000
         self.process_queue_interval = 10
         self.terminate = threading.Event()
+        # Markers already added, so a marker published to several streams (or to the
+        # essentials stream as well) is only added once.
+        self.seen_markers = set()
 
     def __enter__(self):
         return self
@@ -130,8 +133,12 @@ class StreamReaderSql:
     def terminate_main_task(self, *_):
         logger.info("Terminating main task.")
         self.terminate.set()
-        self.essentials_iterator.cancel()
-        self.packets_iterator.cancel()
+        # The iterators only exist once reading has started, so Ctrl+C before then
+        # must not fail.
+        if self.essentials_iterator is not None:
+            self.essentials_iterator.cancel()
+        if self.packets_iterator is not None:
+            self.packets_iterator.cancel()
         # self.main_task.cancel()
         # self.read_essentials_task.cancel()
 
@@ -345,6 +352,9 @@ class StreamReaderSql:
         elif isinstance(packet, open_data_pb2.RowDataPacket):
             logger.debug("Row packet received.")
             await self.handle_row_packet(packet)
+        elif isinstance(packet, open_data_pb2.SynchroDataPacket):
+            logger.debug("Synchro packet received.")
+            await self.handle_synchro_packet(packet)
         elif isinstance(packet, open_data_pb2.EventPacket):
             logger.debug("Event packet received.")
             await self.handle_event_packet(packet)
@@ -357,6 +367,12 @@ class StreamReaderSql:
         elif isinstance(packet, open_data_pb2.ConfigurationPacket):
             logger.debug("Config packet received.")
             await self.handle_configuration_packet(packet)
+        elif isinstance(
+            packet, (open_data_pb2.NewSessionPacket, open_data_pb2.EndOfSessionPacket)
+        ):
+            # Session lifecycle packets need no handling, the session is tracked
+            # through the session management service.
+            logger.debug("Session packet ignored: %s", packet.__class__.__name__)
         else:
             logger.info("Unknown packet type, discarded packet %s", packet.__class__)
 
@@ -415,6 +431,55 @@ class StreamReaderSql:
                     "Failed to add data for parameter %s", parameter_identifier
                 )
 
+    async def handle_synchro_packet(self, packet: open_data_pb2.SynchroDataPacket):
+        """Add synchro (variable rate) data to the session.
+
+        Like periodic data there is one column per parameter, but samples are not
+        evenly spaced. The first sample is at `start_time` and each interval is the time
+        since the previous sample, so each column has one more sample than there are
+        intervals.
+        """
+        ##  Get the parameter identifier
+        if packet.data_format.data_format_identifier != 0:
+            parameter_identifiers = self.data_format_cache.get_cached_parameter_list(
+                packet.data_format.data_format_identifier
+            )
+        else:
+            parameter_identifiers = (
+                packet.data_format.parameter_identifiers.parameter_identifiers
+            )
+
+        assert len(parameter_identifiers) == len(
+            packet.columns
+        ), "The number of parameter identifiers should match the number of columns"
+
+        # add config if there are no config for the parameters
+        if self.add_missing_config:
+            if await self.handle_packet_missing_config(packet, parameter_identifiers):
+                return
+
+        # Build the timestamps as a running total of the intervals.
+        timestamps_ns = [packet.start_time]
+        for interval in packet.intervals:
+            timestamps_ns.append(timestamps_ns[-1] + interval)
+        timestamps_sqlrace = np.mod(timestamps_ns, np.int64(1e9 * 3600 * 24))
+
+        for column, parameter_identifier in zip(packet.columns, parameter_identifiers):
+            samples = getattr(column, column.WhichOneof("list")).samples
+            assert len(samples) == len(timestamps_ns), (
+                "Each column should have one more sample than the number of intervals."
+            )
+            data = [s.value for s in samples]
+            if not await asyncio.to_thread(
+                self.session_writer.add_data,
+                parameter_identifier,
+                data,
+                timestamps_sqlrace,
+            ):
+                logger.warning(
+                    "Failed to add data for parameter %s", parameter_identifier
+                )
+
     async def handle_row_packet(self, packet: open_data_pb2.RowDataPacket):
         ##  Get the parameter identifier
         if packet.data_format.data_format_identifier != 0:
@@ -446,6 +511,21 @@ class StreamReaderSql:
         self.row_packet_processor.add_packet_to_queue(packet)
 
     async def handle_marker_packet(self, packet: open_data_pb2.MarkerPacket):
+        # The same marker can arrive more than once, e.g. when it is published to both
+        # the data stream and the main stream. Only add it the first time.
+        marker_key = (
+            packet.type,
+            packet.timestamp,
+            packet.end_time,
+            packet.label,
+            packet.value,
+            packet.source,
+        )
+        if marker_key in self.seen_markers:
+            logger.debug("Duplicate marker ignored: %s", packet.label)
+            return
+        self.seen_markers.add(marker_key)
+
         if packet.type == "Lap Trigger":
             timestamps_ns = packet.timestamp
             timestamps_sqlrace = np.mod(timestamps_ns, np.int64(1e9 * 3600 * 24))
@@ -535,6 +615,8 @@ class StreamReaderSql:
         )
         self.is_session_complete = session_info_response.is_complete
         while session_info_response.identifier == "":
+            # Wait for the session info to be published rather than polling flat out.
+            await asyncio.sleep(1)
             session_info_response = session_management_stub.GetSessionInfo(
                 api_pb2.GetSessionInfoRequest(session_key=self.session_key)
             )

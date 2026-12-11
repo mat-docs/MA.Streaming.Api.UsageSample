@@ -118,25 +118,60 @@ Create `configs/AppConfig.json`:
 
 ```json
 {
-  "StreamCreationStrategy": 1,
-  "BrokerUrl": "kafka:9092",
-  "PartitionMappings": [
-    {
-      "Stream": "Stream1",
-      "Partition": 1
+  "StreamApiConfig": {
+    "StreamCreationStrategy": 1,
+    "BrokerUrl": "kafka:9092",
+    "PartitionMappings": [
+      {
+        "Stream": "Stream1",
+        "Partition": 1
+      },
+      {
+        "Stream": "Stream2",
+        "Partition": 2
+      }
+    ],
+    "IntegrateSessionManagement": true,
+    "IntegrateDataFormatManagement": true,
+    "UseRemoteKeyGenerator": false,
+    "RemoteKeyGeneratorServiceAddress": "",
+    "BatchingResponses": false,
+    "StreamApiPort": 13579,
+    "Domain": "",
+    "InitialisationTimeoutSeconds": 5,
+    "TerminationTimeoutSeconds": 5,
+    "EnableGrpcReflection": false
+  },
+  "GrpcConfig": {
+    "MaxReceiveMessageSize": 4194304,
+    "MaxSendMessageSize": 4194304
+  },
+  "Serilog": {
+    "Using": [ "Serilog.Sinks.Console", "Serilog.Sinks.File" ],
+    "MinimumLevel": {
+      "Default": "Information",
+      "Override": {
+        "Microsoft": "Warning",
+        "Microsoft.AspNetCore": "Warning",
+        "System": "Warning",
+        "MA.Streaming": "Information",
+        "MA.DataPlatforms": "Information"
+      }
     },
-    {
-      "Stream": "Stream2", 
-      "Partition": 2
-    }
-  ],
-  "StreamApiPort": 13579,
-  "EnableLogging": true,
-  "EnableMetrics": true,
-  "UseRemoteKeyGenerator": true,
-  "RemoteKeyGeneratorServiceAddress": "key-generator:15379"
+    "WriteTo": [
+      {
+        "Name": "Console",
+        "Args": {
+          "outputTemplate": "[{Timestamp:HH:mm:ss} {Level:u3}] {SourceContext}: {Message:lj}{NewLine}{Exception}"
+        }
+      }
+    ],
+    "Enrich": [ "FromLogContext", "WithThreadId" ]
+  }
 }
 ```
+
+The server settings go under `StreamApiConfig`, with gRPC message limits under `GrpcConfig` and logging under `Serilog`. This configuration has the server generate its own keys (`UseRemoteKeyGenerator` is `false`). The `stream_writer_basic` example still requests its configuration ID from the key generator service directly, so keep that service running for it.
 
 #### 3. Start the Services
 

@@ -17,7 +17,7 @@ See the [API Documentation](https://atlas.motionapplied.com/secu4/open_streaming
 | --- | --- | --- |
 | [`C#/MA.Streaming.SampleWriter`](C%23/MA.Streaming.SampleWriter) | C# | Creates a session and writes periodic, row and synchro data, plus the session metadata ATLAS needs. |
 | [`C#/MA.Streaming.SampleReader`](C%23/MA.Streaming.SampleReader) | C# | Watches a data source for live sessions and prints every sample it receives. |
-| [`Python`](Python/README.md) | Python | Basic writer and an SQLRace reader. |
+| [`Python`](Python/README.md) | Python | Basic writer, basic reader and an SQLRace reader. These need a Stream API server, see [docs/python.md](docs/python.md). |
 
 The two C# samples are in `C#/MA.Streaming.Api.UsageSample.sln`. Full C# documentation is in [docs/csharp.md](docs/csharp.md).
 

@@ -1,5 +1,5 @@
 import logging
-from multiprocessing import Queue, Manager
+from queue import Empty, Queue
 from typing import List, Dict
 import threading
 import time
@@ -63,8 +63,6 @@ class RowPacketProcessor:
         if self.processing_queues:
             return
         self.processing_queues = True
-        manager = Manager()
-        shared_data = manager.dict()
 
         sorted_queues = sorted(
             self.packet_queues.items(), key=lambda item: item[1].qsize(), reverse=True
@@ -82,9 +80,13 @@ class RowPacketProcessor:
             parameter_identifiers = self.data_format_cache.get_cached_parameter_list(
                 data_format_identifier
             )
+            # Take up to 1000 packets, stopping early if the queue runs out.
             packets = []
-            while not (queue.empty() and len(packets) < 1000):
-                packets.append(queue.get())
+            while len(packets) < 1000:
+                try:
+                    packets.append(queue.get_nowait())
+                except Empty:
+                    break
 
             for packet in packets:
                 samples = getattr(

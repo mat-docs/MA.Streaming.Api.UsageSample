@@ -103,6 +103,8 @@ class SinWaveGenerator:
             frequencies=[self.frequency],
             max_value=1,
             min_value=-1,
+            warning_min_value=-1,
+            warning_max_value=1
         )
         return param_def
 
