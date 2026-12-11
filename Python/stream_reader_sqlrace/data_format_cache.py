@@ -1,5 +1,5 @@
 from functools import cache
-from typing import List
+from typing import List, Tuple
 
 from ma.streaming.api.v1 import api_pb2
 from stream_api import StreamApi
@@ -12,10 +12,15 @@ class DataFormatCache:
         self.grpc_address = grpc_address
         self.stream_api = StreamApi(self.grpc_address)
 
-    @cache
     def get_cached_data_format_identifier(
         self, parameter_identifiers: List[str]
     ) -> int:
+        # `functools.cache` needs hashable arguments, but parameter identifiers taken
+        # from a packet are a protobuf repeated field (unhashable), so use a tuple.
+        return self._get_data_format_identifier(tuple(parameter_identifiers))
+
+    @cache
+    def _get_data_format_identifier(self, parameter_identifiers: Tuple[str, ...]) -> int:
         data_format_manager_stub = self.stream_api.data_format_manager_service_stub
         data_format_identifier_response = (
             data_format_manager_stub.GetParameterDataFormatId(

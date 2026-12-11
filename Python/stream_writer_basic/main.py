@@ -146,9 +146,12 @@ def main():
             config_id=config_id
         )
         packet_type = get_packet_type(config_packet)
-        # Note that `stream` is omitted when publishing config packets, so it gets
-        # published to the main stream and the essentials stream.
-        write_packet(packet_writer_stub, config_packet.SerializeToString(), packet_type, DATA_SOURCE, session_key, MAIN_STREAM, is_essential=True)
+        # The configuration must be sent to both the data stream and the main stream.
+        # SQLRace processes each stream independently, so a stream without the
+        # configuration would silently drop its markers. It is essential, so it is also
+        # published to the essentials stream.
+        for stream in (STREAM, MAIN_STREAM):
+            write_packet(packet_writer_stub, config_packet.SerializeToString(), packet_type, DATA_SOURCE, session_key, stream, is_essential=True)
         logger.info("Configuration packet published. Id: %s", config_id)
 
         # Write a metadata packet
@@ -159,8 +162,8 @@ def main():
         meta_packet.metadata["Driver"].CopyFrom(any_msg)
 
         packet_type = get_packet_type(meta_packet)
-        # Note that `stream` is omitted when publishing metadata packets, so it gets
-        # published to the main stream and the essentials stream.
+        # Metadata is session-wide, so it is published to the main stream only. It is
+        # essential, so it is also published to the essentials stream.
         write_packet(packet_writer_stub, meta_packet.SerializeToString(), packet_type, DATA_SOURCE, session_key, MAIN_STREAM, is_essential=True)
         logger.info("Metadata packet published.")
 
@@ -192,7 +195,10 @@ def main():
                     source="0"
                 )
                 packet_type = get_packet_type(lap_packet)
-                write_packet(packet_writer_stub, lap_packet.SerializeToString(), packet_type, DATA_SOURCE, session_key, STREAM)
+                # Markers are sent to both the data stream and the main stream, and are
+                # essential. The reader ignores the duplicates.
+                for stream in (STREAM, MAIN_STREAM):
+                    write_packet(packet_writer_stub, lap_packet.SerializeToString(), packet_type, DATA_SOURCE, session_key, stream, is_essential=True)
                 lap_count = lap_count + 1
                 logger.info("Lap packet published.")
     finally:
