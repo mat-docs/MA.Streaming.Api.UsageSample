@@ -2,24 +2,33 @@
 
 ## Overview
 
-The C# implementation provides a comprehensive WinForms sample application demonstrating all aspects of the Stream API, including session management, data format handling, packet reading/writing, and Docker-based deployment.
+The C# implementation provides two console samples, a writer and a reader, that show how to publish live data to the Stream API and read it back. The [Sample Applications](#sample-applications) section describes them. The [Usage Examples](#usage-examples) section covers the wider API: session management, data format handling, packet reading and writing, and Docker-based deployment.
 
 ## Setup
 
 ### Prerequisites
 
 - .NET 8.0 SDK or later
-- Visual Studio 2022 (or JetBrains Rider)
-- Docker Desktop (for Stream API services)
-- ATLAS 10 (for SQLRace integration)
+- Visual Studio 2022 or later (or JetBrains Rider)
+- Docker Desktop (to run Kafka)
+- ATLAS 10 (optional, to view the data the writer sample produces)
 
 ### Docker Setup
 
-Before using the Stream API, you need to set up the required services using Docker. The Stream API requires Kafka and optionally a key generator service.
+Before using the Stream API, you need a Kafka broker, which you can run with Docker.
+
+What else you need depends on which client your app uses:
+
+| Client | Needs Kafka | Needs the `stream-api-server` container |
+| --- | --- | --- |
+| Local (`MA.Streaming.Proto.Client.Local`) | Yes | No. The Stream API runs inside your app. |
+| Remote (`MA.Streaming.Proto.Client.Remote`) | Yes | Yes. The app connects to it over gRPC. |
+
+The sample applications use the Local client, so for them you only need Kafka: start just the `kafka` service (and optionally `kafka-ui`) and skip the rest. The `key-generator` service is optional with either client.
 
 #### 1. Create Docker Compose Configuration
 
-Create a `docker-compose.yml` file with the following content:
+Create a `docker-compose.yml` file with the following content. It defines all the services, so you can start only the ones you need:
 
 ```yaml
 name: kafka-compose
@@ -108,7 +117,7 @@ networks:
 
 #### 2. Create Configuration Directory
 
-Create a `configs` directory and add a Stream API configuration file:
+*Only needed for the `stream-api-server` container (Remote client).* Create a `configs` directory and add a Stream API configuration file:
 
 **configs/AppConfig.json:**
 ```json
@@ -138,19 +147,27 @@ Optionally, create `key-configs` directory for key generator configuration (can 
 
 #### 3. Start the Services
 
+To start everything:
+
 ```bash
 docker-compose up -d
 ```
 
-This will start:
+To start only Kafka and its UI, which is all the sample applications need:
+
+```bash
+docker-compose up -d kafka kafka-ui
+```
+
+The full set of services is:
 - **Kafka Broker** (port 9094 for external connections)
 - **Kafka UI** (port 8080 for monitoring)
-- **Stream API Server** (port 13579)
-- **Key Generator Service** (port 15379)
+- **Stream API Server** (port 13579). Only needed for the Remote client.
+- **Key Generator Service** (port 15379). Optional.
 
 #### 4. Verify Services
 
-Check that all services are running:
+Check that the services you started are running (the expected output below is for the full set):
 
 ```bash
 docker-compose ps
@@ -169,7 +186,7 @@ You can access the Kafka UI at http://localhost:8080 to monitor topics and messa
 
 #### 5. Test Connection
 
-Test the Stream API connection with a simple C# program:
+*Only applies if you started the `stream-api-server` container.* Test the Stream API connection with a simple C# program using the Remote client:
 
 ```csharp
 using MA.Streaming.Proto.Client.Remote;
@@ -211,24 +228,75 @@ To stop and remove all data:
 docker-compose down -v
 ```
 
+> **Note:** The sample applications use the Local client, which runs the Stream API inside the app, so Kafka is the only service they need. If you also start the `stream-api-server` container, it holds port 13579, which the writer sample also uses, so stop it or change the writer's `streamApiPort`.
+
 ### NuGet Packages
 
-The sample application uses the following key packages:
+Both samples reference one package, which brings in the rest:
 
 ```xml
-<PackageReference Include="MA.Streaming.Proto.Client.Remote" Version="x.x.x.x" />
-<PackageReference Include="MA.Streaming.Proto.Client.Local" Version="x.x.x.x" />
-<PackageReference Include="MA.Streaming.Core" Version="x.x.x.x" />
-<PackageReference Include="MESL.SQLRace.API" Version="x.x.x.x" />
+<PackageReference Include="MA.Streaming.Proto.Client.Local" Version="2.1.5.2" />
 ```
 
-### Building the Project
+Use `MA.Streaming.Proto.Client.Remote` instead if your app should connect to a separate Stream API server.
+
+### Building the Projects
 
 ```bash
-cd C#/SampleApplication
+cd C#
 dotnet restore
 dotnet build
 ```
+
+This builds `MA.Streaming.Api.UsageSample.sln`, which contains both samples.
+
+## Sample Applications
+
+Both samples are console apps in the `C#` folder. They use the `Default` data source and a Kafka broker on `localhost:9094`.
+
+### Running
+
+Start the reader first, then the writer, each in its own terminal:
+
+```bash
+dotnet run --project MA.Streaming.SampleReader
+```
+
+```bash
+dotnet run --project MA.Streaming.SampleWriter
+```
+
+Press Ctrl+C in either app to stop it.
+
+Each Local client starts its own gRPC server, so two apps on one machine need different ports. The writer uses the default port, 13579, and the reader uses 13580 (set with `streamApiPort` in its `StreamingApiConfiguration`).
+
+### MA.Streaming.SampleWriter
+
+Creates a session and publishes live data, once per second, until Ctrl+C.
+
+1. **Create a session** on the data source, with a description in the session details.
+2. **Send the session metadata.** A `ConfigurationPacket` declares every parameter (name, units, range, frequency) so ATLAS can interpret the data. It is marked essential and sent to both the data stream (`SampleStream`) and the main stream (`""`). It uses exactly one `GroupDefinition`, since several in one configuration silently produce no parameters.
+3. **Write data packets** to the data stream. Each second it sends three packets covering the same window:
+
+   | Packet | Parameters | Layout |
+   | --- | --- | --- |
+   | `PeriodicDataPacket` | `Sample.Sine`, `Sample.Ramp` | One column per parameter holding 10 evenly spaced samples (10 Hz). Sample j is at `StartTime + Interval * j`. |
+   | `RowDataPacket` | `Sample.Row.Cosine`, `Sample.Row.Square` | One row per timestamp, each holding one sample for every parameter. Timestamps are explicit, so rows can be irregularly spaced. The parameters are flagged `IncludesRowData`. |
+   | `SynchroDataPacket` | `Sample.Synchro.Rpm` | One column of samples with a variable gap between each, like one sample per engine revolution. A column has one more sample than there are intervals. The parameter is flagged `IncludesSynchroData`. |
+
+4. **End the session** and shut the client down. This runs in a `finally` block, so the session ends even if a write fails. A short delay before shutdown lets the last packets reach Kafka, because writes are queued and the buffer is not drained on shutdown.
+
+All timestamps and intervals are in nanoseconds since the Unix epoch.
+
+### MA.Streaming.SampleReader
+
+Reads live sessions and prints every sample as `[timestamp] parameter: value`.
+
+1. **Subscribe** to session start and stop notifications for the data source (`SessionNotifier`).
+2. **Attach to a running session**, if one exists when the app starts, by taking the most recent session key that is not yet complete.
+3. **Read each new session** (`SessionReader`). It fetches the session info, opens a connection starting from the session's offsets, and streams the packets.
+4. **Decode by packet type.** `PeriodicData`, `RowData` and `SynchroData` are each unpacked according to their layout. The parameter names come either inline in the packet or from a data format ID looked up through the data format service.
+5. **Stop** the read for a session when its stop notification arrives. Each session has its own cancellation token, so one session ending does not affect another.
 
 ## Core Concepts
 
@@ -252,36 +320,36 @@ var connectionManagerClient = RemoteStreamingApiClient.GetConnectionManagerClien
 
 #### Local Client (In-Process)
 
-Run the Stream API in-process for better performance:
+Run the Stream API in-process, with no separate server. This is what the sample applications do:
 
 ```csharp
 var configuration = new StreamingApiConfiguration(
-    streamCreationStrategy: StreamCreationStrategy.PartitionBased,
-    brokerUrl: "localhost:9094",
-    partitionMappings: new List<PartitionMapping>
-    {
-        new PartitionMapping("Stream1", 1),
-        new PartitionMapping("Stream2", 2)
-    },
-    streamApiPort: 13579,
-    useRemoteKeyGenerator: true,
-    remoteKeyGeneratorServiceAddress: "localhost:15379",
-    batchingResponses: true
-);
+    StreamCreationStrategy.TopicBased,
+    "localhost:9094",
+    [],
+    streamApiPort: 13579);
 
-StreamingApiClient.Initialise(
+var streamingApiClient = StreamingApiClientFactory.Create(
     configuration,
     new CancellationTokenSourceProvider(),
     new KafkaBrokerAvailabilityChecker(),
-    new LoggingDirectoryProvider("/logs")
-);
+    new LoggingDirectoryProvider("./logs"),
+    new ConsoleLogger());
 
-var sessionClient = StreamingApiClient.GetSessionManagementClient();
-var packetWriterClient = StreamingApiClient.GetPacketWriterClient();
-var packetReaderClient = StreamingApiClient.GetPacketReaderClient();
-var dataFormatClient = StreamingApiClient.GetDataFormatManagerClient();
-var connectionManagerClient = StreamingApiClient.GetConnectionManagerClient();
+await streamingApiClient.InitialiseAsync();
+
+var sessionClient = streamingApiClient.GetSessionManagementClient();
+var packetWriterClient = streamingApiClient.GetPacketWriterClient();
+var packetReaderClient = streamingApiClient.GetPacketReaderClient();
+var dataFormatClient = streamingApiClient.GetDataFormatManagerClient();
+var connectionManagerClient = streamingApiClient.GetConnectionManagerClient();
+
+// When finished, stop the in-process server. Packets still queued for Kafka are dropped,
+// so allow a moment for pending writes to complete first.
+streamingApiClient.Shutdown();
 ```
+
+The client starts its own gRPC server on `streamApiPort` (default 13579). Two apps on one machine need different ports.
 
 ## Usage Examples
 
